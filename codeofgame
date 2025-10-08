@@ -1,0 +1,312 @@
+# dream_garden.py
+import pygame
+import random
+import math
+from dataclasses import dataclass
+
+# ---------- Config ----------
+WIDTH, HEIGHT = 900, 600
+FPS = 60
+
+PLAYER_RADIUS = 16
+PLAYER_SPEED = 280
+ORB_COUNT = 10
+ORB_MIN_RADIUS = 8
+ORB_MAX_RADIUS = 18
+
+DARK_CLOUD_COUNT = 3
+DARK_CLOUD_RADIUS = 30
+
+WHITE = (245, 245, 245)
+BG_COLOR = (12, 18, 28)
+TEXT_COLOR = (230, 230, 230)
+
+def clamp(v, a, b): return max(a, min(b, v))
+def dist(a, b): return math.hypot(a[0]-b[0], a[1]-b[1])
+
+# ---------- Entities ----------
+@dataclass
+class Player:
+    x: float
+    y: float
+    vx: float = 0.0
+    vy: float = 0.0
+    radius: int = PLAYER_RADIUS
+    color: tuple = (200, 220, 255)
+    score: int = 0
+    level: int = 1
+
+    def update(self, dt, keys):
+        ax = ay = 0.0
+        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+            ax -= 1
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+            ax += 1
+        if keys[pygame.K_UP] or keys[pygame.K_w]:
+            ay -= 1
+        if keys[pygame.K_DOWN] or keys[pygame.K_s]:
+            ay += 1
+        mag = math.hypot(ax, ay)
+        if mag > 0:
+            ax /= mag
+            ay /= mag
+        speed = PLAYER_SPEED * (1 + 0.08 * (self.level - 1))
+        self.vx = ax * speed
+        self.vy = ay * speed
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.x = clamp(self.x, self.radius, WIDTH - self.radius)
+        self.y = clamp(self.y, self.radius, HEIGHT - self.radius)
+
+@dataclass
+class Orb:
+    x: float
+    y: float
+    base_radius: int
+    hue: float
+    orbit_speed: float
+    orbit_radius: float
+    orbit_angle: float = 0.0
+    collected: bool = False
+
+    def __post_init__(self):
+        self.curr_x = self.x
+        self.curr_y = self.y
+        self.draw_radius = self.base_radius
+
+    def update(self, dt):
+        self.orbit_angle += self.orbit_speed * dt
+        self.curr_x = self.x + math.cos(self.orbit_angle) * self.orbit_radius
+        self.curr_y = self.y + math.sin(self.orbit_angle) * self.orbit_radius
+        self.draw_radius = self.base_radius + math.sin(self.orbit_angle * 2) * (self.base_radius * 0.18)
+
+    def color(self):
+        h = self.hue % 360
+        c = 1.0
+        x = 1 - abs((h/60)%2 - 1)
+        if h < 60:
+            r,g,b = 1,c*x,0
+        elif h < 120:
+            r,g,b = x,1,0
+        elif h < 180:
+            r,g,b = 0,1,x
+        elif h < 240:
+            r,g,b = 0,x,1
+        elif h < 300:
+            r,g,b = x,0,1
+        else:
+            r,g,b = 1,0,x
+        return (min(255,int((r+0.15)*220)), 
+                min(255,int((g+0.15)*220)), 
+                min(255,int((b+0.15)*220)))
+
+@dataclass
+class DarkCloud:
+    x: float
+    y: float
+    radius: float = DARK_CLOUD_RADIUS
+    drift_x: float = 0.0
+    drift_y: float = 0.0
+
+    def update(self, dt):
+        self.x += self.drift_x * dt
+        self.y += self.drift_y * dt
+        if self.x < -self.radius: self.x = WIDTH + self.radius
+        if self.x > WIDTH + self.radius: self.x = -self.radius
+        if self.y < -self.radius: self.y = HEIGHT + self.radius
+        if self.y > HEIGHT + self.radius: self.y = -self.radius
+
+# ---------- Game ----------
+class DreamGarden:
+    def __init__(self):
+        pygame.init()
+        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("Dream Garden - Collect & Bloom")
+        self.clock = pygame.time.Clock()
+        self.font = pygame.font.SysFont("Arial", 20)
+        self.bigfont = pygame.font.SysFont("Arial", 36, bold=True)
+
+        self.player = Player(WIDTH/2, HEIGHT/2)
+        self.orbs = []
+        self.clouds = []
+        self.spawn_orbs(ORB_COUNT)
+        self.spawn_clouds(DARK_CLOUD_COUNT)
+        self.running = True
+        self.game_over = False
+        self.win_flash = 0.0
+
+    def spawn_orbs(self, n):
+        for _ in range(n):
+            px = random.uniform(60, WIDTH - 60)
+            py = random.uniform(60, HEIGHT - 60)
+            base_r = random.randint(ORB_MIN_RADIUS, ORB_MAX_RADIUS)
+            hue = random.uniform(0, 360)
+            orbit_r = random.uniform(6, 40)
+            orbit_speed = random.uniform(-1.6, 1.6)
+            orb = Orb(px, py, base_r, hue, orbit_speed, orbit_r, random.uniform(0, math.pi*2))
+            self.orbs.append(orb)
+
+    def spawn_clouds(self, n):
+        for _ in range(n):
+            x = random.uniform(0, WIDTH)
+            y = random.uniform(0, HEIGHT)
+            dx = random.uniform(-20, 20)
+            dy = random.uniform(-8, 8)
+            self.clouds.append(DarkCloud(x, y, DARK_CLOUD_RADIUS*random.uniform(0.8,1.6), dx, dy))
+
+    def collect_orb(self, orb):
+        orb.collected = True
+        gained = int(10 + orb.base_radius*2 + abs(orb.orbit_speed)*6)
+        self.player.score += gained
+        new_level = 1 + self.player.score // 150
+        if new_level > self.player.level:
+            self.player.level = new_level
+            self.win_flash = 1.1
+
+    def run(self):
+        while self.running:
+            dt = self.clock.tick(FPS) / 1000.0
+            self.handle_events()
+            self.update(dt)
+            self.draw()
+
+        if self.game_over:
+            self.show_game_over()
+        pygame.quit()
+
+    def handle_events(self):
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    self.running = False
+
+    def update(self, dt):
+        keys = pygame.key.get_pressed()
+        self.player.update(dt, keys)
+
+        # Dark cloud collision check -> game over
+        for c in self.clouds:
+            if dist((self.player.x, self.player.y), (c.x, c.y)) < (self.player.radius + c.radius):
+                self.game_over = True
+                self.running = False
+                return
+
+        for orb in self.orbs:
+            if not orb.collected:
+                orb.update(dt)
+                if dist((self.player.x, self.player.y), (orb.curr_x, orb.curr_y)) < (self.player.radius + orb.draw_radius):
+                    self.collect_orb(orb)
+
+        # Respawn new orbs occasionally
+        if random.random() < dt * 0.5:
+            if len([o for o in self.orbs if not o.collected]) < ORB_COUNT:
+                self.spawn_orbs(1)
+
+        for c in self.clouds:
+            c.update(dt)
+
+        if random.random() < dt * (0.03 + 0.01*self.player.level):
+            self.spawn_clouds(1)
+
+        self.win_flash = max(0.0, self.win_flash - dt)
+
+    def draw(self):
+        self.screen.fill(BG_COLOR)
+        self.draw_background()
+
+        # Draw orbs
+        for orb in self.orbs:
+            if orb.collected:
+                continue
+            col = orb.color()
+            pos = (int(orb.curr_x), int(orb.curr_y))
+            r = max(2, int(abs(orb.draw_radius)))
+            for i in range(3, 0, -1):
+                s = pygame.Surface((r*6, r*6), pygame.SRCALPHA)
+                alpha = int(18 * i)
+                pygame.draw.circle(s, (*col, alpha), (r*3, r*3), int(r * (1 + i*0.8)))
+                self.screen.blit(s, (pos[0]-r*3, pos[1]-r*3))
+            pygame.draw.circle(self.screen, col, pos, r)
+
+        # Draw clouds
+        for c in self.clouds:
+            for i in range(3,0,-1):
+                s = pygame.Surface((int(c.radius*3), int(c.radius*3)), pygame.SRCALPHA)
+                alpha = int(24 * i)
+                pygame.draw.circle(s, (10, 18, 30, alpha), (int(c.radius*1.5), int(c.radius*1.5)), int(c.radius*(0.8 + i*0.2)))
+                self.screen.blit(s, (c.x - c.radius*1.5, c.y - c.radius*1.5))
+
+        # Player glow
+        px = int(self.player.x); py = int(self.player.y)
+        for i in range(6, 0, -1):
+            surf = pygame.Surface((self.player.radius*6, self.player.radius*6), pygame.SRCALPHA)
+            alpha = int(22 * i * (1 + 0.6*self.win_flash))
+            pygame.draw.circle(surf, (self.player.color[0], self.player.color[1], self.player.color[2], alpha),
+                               (self.player.radius*3, self.player.radius*3), int(self.player.radius * (1 + i*0.6)))
+            self.screen.blit(surf, (px - self.player.radius*3, py - self.player.radius*3))
+        pygame.draw.circle(self.screen, (240, 250, 255), (px, py), self.player.radius)
+
+        # HUD
+        score_surf = self.font.render(f"Score: {self.player.score}", True, TEXT_COLOR)
+        lvl_surf = self.font.render(f"Level: {self.player.level}", True, TEXT_COLOR)
+        help_surf = self.font.render("Arrows/WASD to move • ESC to quit", True, TEXT_COLOR)
+        self.screen.blit(score_surf, (12, 12))
+        self.screen.blit(lvl_surf, (12, 36))
+        self.screen.blit(help_surf, (12, HEIGHT - 28))
+
+        if self.win_flash > 0:
+            alpha = int(220 * (self.win_flash))
+            txt = self.bigfont.render("LEVEL UP!", True, (255, 245, 200))
+            rect = txt.get_rect(center=(WIDTH//2, 60))
+            glow = pygame.Surface((rect.width+60, rect.height+30), pygame.SRCALPHA)
+            pygame.draw.rect(glow, (255,230,180,alpha//2), glow.get_rect(), border_radius=8)
+            self.screen.blit(glow, (rect.x-30, rect.y-12))
+            self.screen.blit(txt, rect)
+
+        pygame.display.flip()
+
+    def draw_background(self):
+        for y in range(HEIGHT):
+            t = y / HEIGHT
+            r = int(BG_COLOR[0] + (18 * (1 - t)))
+            g = int(BG_COLOR[1] + (42 * (1 - t)))
+            b = int(BG_COLOR[2] + (60 * (1 - t)))
+            pygame.draw.line(self.screen, (r,g,b), (0,y), (WIDTH,y))
+        for _ in range(12):
+            x = random.randint(0, WIDTH)
+            y = random.randint(0, HEIGHT)
+            pygame.draw.circle(self.screen, (200,220,255,40), (x,y), random.randint(1,2))
+
+    def show_game_over(self):
+        self.screen.fill((15, 10, 25))
+        title = self.bigfont.render("GAME OVER", True, (255, 80, 80))
+        score_text = self.font.render(f"Final Score: {self.player.score}", True, (240, 240, 240))
+        tip_text = self.font.render("Press R to Restart or ESC to Quit", True, (180, 180, 180))
+
+        self.screen.blit(title, (WIDTH // 2 - title.get_width() // 2, HEIGHT // 2 - 60))
+        self.screen.blit(score_text, (WIDTH // 2 - score_text.get_width() // 2, HEIGHT // 2))
+        self.screen.blit(tip_text, (WIDTH // 2 - tip_text.get_width() // 2, HEIGHT // 2 + 50))
+        pygame.display.flip()
+
+        waiting = True
+        while waiting:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    waiting = False
+                    return
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        waiting = False
+                        return
+                    if event.key == pygame.K_r:
+                        new_game = DreamGarden()
+                        new_game.run()
+                        waiting = False
+                        return
+
+# ---------- Run ----------
+if __name__ == "__main__":
+    game = DreamGarden()
+    game.run()
